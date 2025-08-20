@@ -56,21 +56,12 @@ impl DeviceEnumerator {
                 } 
 
 
-            for _ in 0..100 {
-            let start = crate::xhci::start();
-            ports[port_array_index].map(|port_store| {
-                (port_store, ())
-            });
-            let stop = crate::xhci::stop();
-            crate::xhci::log_cycle_difference_with_name("get port store", start, stop);
-        }
-
             ports[port_array_index].map(|port_store|{ 
                 let port = if let PortStore::Disabled(port) = port_store {
-                    //let start = crate::xhci::start();
+                    // let start = crate::xhci::start();
                     let reset_result = self.hci.reset_port(port, port_id);
-                    //let stop = crate::xhci::stop();
-                    //crate::xhci::log_cycle_difference_with_name("reset port", start, stop);
+                    // let stop = crate::xhci::stop();
+                    // crate::xhci::log_cycle_difference_with_name("reset port", start, stop);
                     std::thread::sleep(Duration::from_millis(16)); //Some controllers need some extra time to make the transition.
                     if let PortStore::Enabled(port) = reset_result {
                         info!("xhcid Port {} was reset", port_id); 

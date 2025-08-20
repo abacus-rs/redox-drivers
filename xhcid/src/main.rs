@@ -39,7 +39,7 @@ use pcid_interface::{
 
 use redox_scheme::{RequestKind, SignalBehavior, Socket};
 
-use crate::xhci::{InterruptMethod, Xhci};
+use crate::xhci::{InterruptMethod, PortId, Xhci};
 
 // Declare as pub so that no warnings appear due to parts of the interface code not being used by
 // the driver. Since there's also a dedicated crate for the driver interface, those warnings don't
@@ -193,6 +193,18 @@ fn daemon(daemon: redox_daemon::Daemon) -> ! {
         Xhci::new(scheme_name, address, interrupt_method, pcid_handle)
             .expect("xhcid: failed to allocate device"),
     );
+
+
+    let start = crate::xhci::start();
+        hci.get_pls(PortId {
+            root_hub_port_num: 1,
+            route_string: 0,
+        });
+        let stop = crate::xhci::stop();
+        crate::xhci::log_cycle_difference_with_name("pls",start, stop);
+panic!("end");
+
+        panic!("here");
 
     xhci::start_irq_reactor(&hci, irq_file);
     xhci::start_device_enumerator(&hci);
