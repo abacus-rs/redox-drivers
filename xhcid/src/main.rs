@@ -197,7 +197,10 @@ fn daemon(daemon: redox_daemon::Daemon) -> ! {
     xhci::start_irq_reactor(&hci, irq_file);
     xhci::start_device_enumerator(&hci);
 
+    let start = crate::xhci::start();
     hci.poll();
+    let stop = crate::xhci::stop();
+    crate::xhci::log_cycle_difference_with_name("xhcid main loop", start, stop);
 
     loop {
         let Some(request) = socket
