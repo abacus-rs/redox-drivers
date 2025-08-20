@@ -1,4 +1,5 @@
 use crate::xhci::port::PortFlags;
+use crate::xhci::power_manager::Store;
 use crate::xhci::{PortId, Xhci, PortStore};
 use common::io::Io;
 use crossbeam_channel;
@@ -53,6 +54,17 @@ impl DeviceEnumerator {
                     );
                     continue;
                 } 
+
+
+            for _ in 0..100 {
+            let start = crate::xhci::start();
+            ports[port_array_index].map(|port_store| {
+                (port_store, ())
+            });
+            let stop = crate::xhci::stop();
+            crate::xhci::log_cycle_difference_with_name("get port store", start, stop);
+        }
+
             ports[port_array_index].map(|port_store|{ 
                 let port = if let PortStore::Disabled(port) = port_store {
                     //let start = crate::xhci::start();

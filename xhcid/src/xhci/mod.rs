@@ -588,13 +588,20 @@ impl Xhci {
         debug!("Ringing command doorbell.");
         self.dbs.lock().unwrap()[0].write(0);
 
+        let ports = self.ports.lock().unwrap();
         info!("xhcid XHCI initialized.");
-        for _ in 0..100 {
-            let counter_start = start();
-            let counter_stop = stop();
-            info!("Init loop took {} cycles", counter_stop - counter_start);
+        for _ in 0..1000 {
+            let start = crate::xhci::start();
+           // ports[0].map(|port_store| {
+           //     (port_store, ())
+           // });
+            let stop = crate::xhci::stop();
+            crate::xhci::log_cycle_difference_with_name("get port store", start, stop);
         }
 
+
+
+        panic!("XHCI initialization is not complete yet! This is a stub for now.");
 
         self.op.get_mut().unwrap().set_cie(self.cap.cic());
 
@@ -1576,7 +1583,7 @@ pub fn log_cycle_difference_with_name(function_name: &str, counter_start: u64, c
         .append(true)
         .open(path)
     .expect("Unable to open or create cycle_result.csv");
-    writeln!(file, "{},{}", function_name, nb_cycles)
+    writeln!(file, "{}", nb_cycles)
     .expect("Unable to write to cycle_result.csv");
     log::info!("{} took {} cycles", function_name, nb_cycles);
 }
