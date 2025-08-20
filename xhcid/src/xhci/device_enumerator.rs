@@ -1,5 +1,5 @@
 use crate::xhci::port::PortFlags;
-use crate::xhci::{PortId, Xhci};
+use crate::xhci::{log_cycle_difference_with_name, PortId, Xhci};
 use common::io::Io;
 use crossbeam_channel;
 use log::{debug, info, warn};
@@ -107,7 +107,11 @@ impl DeviceEnumerator {
                     }
                 }
 
+                let start = crate::xhci::start();
                 let result = futures::executor::block_on(self.hci.attach_device(port_id));
+                let end = crate::xhci::stop();
+                log_cycle_difference_with_name("attach device", start, end);
+                
                 match result {
                     Ok(_) => {
                         info!("Device on port {} was attached", port_id);

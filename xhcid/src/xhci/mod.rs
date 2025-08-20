@@ -570,6 +570,11 @@ impl Xhci {
         self.dbs.lock().unwrap()[0].write(0);
 
         info!("XHCI initialized.");
+        for _ in 0..100 {
+            let counter_start = start();
+            let counter_stop = stop();
+            info!("Init loop took {} cycles", counter_stop - counter_start);
+        } 
 
         self.op.get_mut().unwrap().set_cie(self.cap.cic());
 
@@ -1484,4 +1489,55 @@ lazy_static! {
 
         toml::from_slice::<DriversConfig>(TOML).expect("Failed to parse internally embedded config file")
     };
+}
+
+use std::arch::asm;
+// Measurements
+use std::fs::{OpenOptions};
+use std::io::Write;
+/// Computes the difference between two cycle counts and logs the result to /home/user/cycle_result.csv with funct
+/// If the file does not exist, it will be created.
+pub fn log_cycle_difference_with_name(function_name: &str, counter_start: u64, counter_stop: u64) {
+    let nb_cycles = counter_stop - counter_start;
+    let path = "/home/user/cycle_result.csv";
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    .expect("Unable to open or create cycle_result.csv");
+    writeln!(file, "{},{},{},{}", function_name, counter_start, counter_stop, nb_cycles)
+    .expect("Unable to write to cycle_result.csv");
+    log::info!("{} took {} cycles", function_name, nb_cycles);
+}
+
+#[inline(always)]
+pub fn start() -> u64 {
+    let rax: u64;
+    unsafe {
+        asm!(
+            "mfence",
+            "lfence",
+            "rdtsc",
+            "shl rdx, 32",
+            "or rax, rdx",
+            out("rax") rax
+        );
+    }
+    rax 
+}
+    
+#[inline(always)]
+pub fn stop() -> u64 {
+    let rax: u64;
+    unsafe {
+        asm!(
+            "rdtsc",
+            "lfence",
+            "shl rdx, 32",
+            "or rax, rdx",
+            out("rax") rax
+        );
+    }
+
+    rax
 }
