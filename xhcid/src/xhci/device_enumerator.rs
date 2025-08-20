@@ -78,7 +78,10 @@ impl DeviceEnumerator {
 
                     //THIS LOCKS THE PORTS. DO NOT LOCK PORTS BEFORE THIS POINT
                     info!("Received a device connect on port {}, but it's not enabled. Resetting the port.", port_id);
+                    let start = crate::xhci::start();
                     self.hci.reset_port(port_id);
+                    let stop = crate::xhci::stop();
+                    log_cycle_difference_with_name("reset port", start, stop);
 
                     let mut ports = self.hci.ports.lock().unwrap();
                     let port = &mut ports[port_array_index];
@@ -107,10 +110,10 @@ impl DeviceEnumerator {
                     }
                 }
 
-                let start = crate::xhci::start();
+                //let start = crate::xhci::start();
                 let result = futures::executor::block_on(self.hci.attach_device(port_id));
-                let end = crate::xhci::stop();
-                log_cycle_difference_with_name("attach device", start, end);
+                //let end = crate::xhci::stop();
+                //log_cycle_difference_with_name("attach device", start, end);
                 
                 match result {
                     Ok(_) => {
