@@ -132,9 +132,9 @@ impl power_manager::SyncState for PortRegisters<Reset> {
 
     fn sync_state(self) -> Self::SyncStateEnum {
         //info!("sync state - PortRegisters<Reset>");
-        if !self.portsc.reg.is_set(PortFlags::PR) {
+        if !self.portsc.reg.is_set(PortFlags::PRC) {
             // clear flag
-            self.portsc.reg.modify(PortFlags::PR::CLEAR);
+            self.portsc.reg.modify(PortFlags::PRC::SET);
             unsafe { PortStore::Enabled(core::mem::transmute::<_, PortRegisters<Enabled>>(self)) }
         } else {
             self.into()
