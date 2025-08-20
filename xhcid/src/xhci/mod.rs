@@ -20,6 +20,9 @@ use std::{mem, process, slice, thread};
 use syscall::error::{Error, Result, EBADF, EBADMSG, EIO, ENOENT};
 use syscall::{EAGAIN, PAGE_SIZE};
 
+use crate::xhci::port::{Disconnected, Enabled, PortFlags};
+use crate::xhci::power_manager::{StateEnum, SyncState, AbacusCell};
+
 use chashmap::CHashMap;
 use common::{dma::Dma, io::Io};
 use crossbeam_channel::{Receiver, Sender};
@@ -44,6 +47,8 @@ mod ring;
 mod runtime;
 pub mod scheme;
 mod trb;
+mod power_manager;
+
 
 use self::capability::CapabilityRegs;
 use self::context::{DeviceContextList, InputContext, ScratchpadBufferArray, StreamContextArray};
@@ -52,7 +57,7 @@ use self::event::EventRing;
 use self::extended::{CapabilityId, ExtendedCapabilitiesIter, ProtocolSpeed, SupportedProtoCap};
 use self::irq_reactor::{EventDoorbell, IrqReactor, NewPendingTrb, RingId};
 use self::operational::OperationalRegs;
-use self::port::Port;
+use self::port::{PortRegisters, PortStore, Resetable, GetState};
 use self::ring::Ring;
 use self::runtime::RuntimeRegs;
 use self::trb::{TransferKind, Trb, TrbCompletionCode};
@@ -277,7 +282,7 @@ pub struct Xhci {
     /// The Host Controller Interface Operational Registers. These registers provide the software
     /// interface to configure and monitor the state of the XHCI (See XHCI section 5.4)
     op: Mutex<&'static mut OperationalRegs>,
-    ports: Mutex<&'static mut [Port]>,
+    ports: Mutex<&'static mut [AbacusCell<PortStore>]>,
     /// The Host Controller Interface Doorbell Registers. There is one register per device slot,
     /// and these registers are used by system software to notify the XHC that it has work to perform
     /// for a specific device slot. (See XHCI sections 4.7 and 5.6)
@@ -422,8 +427,22 @@ impl Xhci {
 
         //Get the address of the port register table
         let port_base = op_base + 0x400;
-        let ports =
-            unsafe { slice::from_raw_parts_mut(port_base as *mut Port, max_ports as usize) };
+        let mut ports = unsafe {
+
+            // Create an array of AbacusCell<PortStore> for each port
+            let mut ports: Vec<AbacusCell<PortStore>> = Vec::with_capacity(max_ports as usize);
+            for i in 0..max_ports as usize {
+                let port_addr = port_base + i * mem::size_of::<PortRegisters<Disconnected>>();
+                let raw_register = std::ptr::read(port_addr as *const PortRegisters<Disconnected>);
+                let cell = AbacusCell::new(PortStore::Disconnected(raw_register));
+                ports.push(cell);
+            }
+            // Convert the Vec into a boxed slice and then into a mutable reference to a slice
+            let boxed_slice = ports.into_boxed_slice();
+            let slice_ref: &mut [AbacusCell<PortStore>] = Box::leak(boxed_slice);
+            slice_ref
+         };
+
         debug!("PORT BASE {:X}", port_base);
 
         //Get the address of the dorbell register table
@@ -569,23 +588,54 @@ impl Xhci {
         debug!("Ringing command doorbell.");
         self.dbs.lock().unwrap()[0].write(0);
 
-        info!("XHCI initialized.");
+        info!("xhcid XHCI initialized.");
+        for _ in 0..100 {
+            let counter_start = start();
+            let counter_stop = stop();
+            info!("Init loop took {} cycles", counter_stop - counter_start);
+        }
+
 
         self.op.get_mut().unwrap().set_cie(self.cap.cic());
 
+        info!("calling port capabilities");
         self.print_port_capabilities();
+
+        info!("done with port capabilities");
+
 
         Ok(())
     }
 
-    pub fn get_pls(&self, port_id: PortId) -> u8 {
-        let mut ports = self.ports.lock().unwrap();
-        let port = ports.get_mut(port_id.root_hub_port_index()).unwrap();
-        port.state()
+    pub fn get_pls(&self, port_id: PortId) -> Option<u8> {
+        let ports = self.ports.lock().unwrap();
+        let port_store = ports.get(port_id.root_hub_port_index())?;
+
+        port_store.map(|port|{
+         match port {
+             PortStore::Disabled(port) => {
+                let res = port.state();
+                 (port.into(), Some(res))
+             }
+             PortStore::Enabled(port) => {
+                let res = port.state();
+                 (port.into(), Some(res))
+             }
+             PortStore::Disconnected(port) => {
+                let res = port.state();
+                 (port.into(), Some(res))
+             }
+             PortStore::Reset(port) => {
+                 (port.into(), None)
+             }
+             PortStore::Off(port) => {
+                 (port.into(), None)
+             }
+         }})?
     }
 
     pub fn poll(&self) {
-        debug!("Polling Initial Devices!");
+        info!("Polling Initial Devices!");
 
         let len = self.ports.lock().unwrap().len();
 
@@ -595,30 +645,31 @@ impl Xhci {
                 route_string: 0,
             };
 
-            //Get the CCS and CSC flags
-            let (ccs, csc, flags) = {
-                let mut ports = self.ports.lock().unwrap();
-                let port = &mut ports[port_id.root_hub_port_index()];
-                let flags = port.flags();
-                let ccs = flags.contains(PortFlags::CCS);
-                let csc = flags.contains(PortFlags::CSC);
+            // Determine the port state.
+            let mut ports = self.ports.lock().unwrap();
 
-                (ccs, csc, flags)
-            };
-
-            debug!("Port {} has flags {:?}", port_id, flags);
-
-            match (ccs, csc) {
-                (false, false) => { // Nothing is connected, and there was no port status change
-                     //Do nothing
-                }
-                _ => {
-                    //Either something is connected, or nothing is connected and a port status change was asserted.
-                    self.device_enumerator_sender
-                        .send(DeviceEnumerationRequest { port_id })
-                        .expect("Failed to generate the port enumeration request!");
-                }
+             ports[port_id.root_hub_port_index()].map(|port_store| {
+            if port_id.root_hub_port_index() == 4 {
+             port_store.get_state();
             }
+                 debug!("calling sync state from poll");
+              let port_store = port_store.sync_state();
+             if let PortStore::Disabled(_) = &port_store {
+                 self.device_enumerator_sender
+                     .send(DeviceEnumerationRequest { port_id })
+                     .expect("Failed to generate the port enumeration request!");
+             } else if let PortStore::Enabled(_) = &port_store {
+                 self.device_enumerator_sender
+                     .send(DeviceEnumerationRequest { port_id })
+                     .expect("Failed to generate the port enumeration request!");
+             } else {
+                 // Do nothing; nothing is connected
+                 info!("Port {} is not connected; nothing to do.", port_id);
+             }
+
+             (port_store, ())
+
+             });
         }
     }
 
@@ -636,12 +687,6 @@ impl Xhci {
             };
 
             let state = self.get_pls(port_id);
-            let mut flags;
-            {
-                let mut ports = self.ports.lock().unwrap();
-
-                flags = ports[port_id.root_hub_port_index()].flags();
-            }
 
             match self.supported_protocol(port_id) {
                 None => {
@@ -649,42 +694,50 @@ impl Xhci {
                 }
                 Some(protocol) => {
                     info!(
-                        "Port {} is a USB {}.{} port with slot type {} and in current state {}: {:?}",
+                        "Port {} is a USB {}.{} port with slot type {} and in current state {:?}: N/A",
                         port_id,
                         protocol.rev_major(),
                         protocol.rev_minor(),
                         protocol.proto_slot_ty(),
                         state,
-                        flags
                     );
                 }
             };
         }
     }
-    pub fn reset_port(&self, port_id: PortId) {
+    pub fn reset_port(&self, port: impl Resetable, port_id: PortId) -> PortStore {
         debug!("XHCI Port {} reset", port_id);
 
         //TODO handle the second unwrap
-        let mut ports = self.ports.lock().unwrap();
-        let port = ports.get_mut(port_id.root_hub_port_index()).unwrap();
+        // let mut ports = self.ports.lock().unwrap();
+        // let port = ports.get_mut(port_id.root_hub_port_index()).unwrap();
         let instant = std::time::Instant::now();
 
-        debug!("Port {} Link State: {}", port_id, port.state());
+        // info!("Port {} Link State: {}", port_id, port.state());
 
-        port.set_pr();
+        let mut reset_port = port.into_reset();
         debug!(
-            "Flags after setting port {} reset: {:?}",
+            "Flags after setting port {} reset: N/A",
             port_id,
-            port.flags()
         );
-        while !port.flags().contains(port::PortFlags::PRC) {
-            debug!("port {} reset loop ran at least once!", port_id);
-            if instant.elapsed().as_secs() >= 1 {
-                warn!("timeout");
-                break;
+
+        loop {
+            match reset_port.sync_state() {
+                PortStore::Reset(port) => {
+                    reset_port = port; 
+                    debug!("port {} reset loop ran at least once!", port_id);
+                    if instant.elapsed().as_secs() >= 1 {
+                        warn!("timeout");
+                        return PortStore::Reset(reset_port);
+                    }
+                    std::thread::yield_now();
+                }
+                other => {
+                    return other;
+                }
             }
-            std::thread::yield_now();
         }
+
     }
 
     pub fn setup_scratchpads(&mut self) -> Result<()> {
@@ -769,23 +822,16 @@ impl Xhci {
         Self::alloc_dma_zeroed_unsized_raw(self.cap.ac64(), count)
     }
 
-    pub async fn attach_device(&self, port_id: PortId) -> syscall::Result<()> {
+    pub async fn attach_device(&self, port_id: PortId, port: PortRegisters<Enabled>) -> syscall::Result<PortStore> {
         if self.port_states.contains_key(&port_id) {
             println!("Already contains port {}", port_id);
             return Err(syscall::Error::new(EAGAIN));
         }
 
-        let (data, state, speed, flags) = {
-            let port = &self.ports.lock().unwrap()[port_id.root_hub_port_index()];
-            (port.read(), port.state(), port.speed(), port.flags())
+        let speed = {
+            port.speed()
         };
 
-        info!(
-            "XHCI Port {}: {:X}, State {}, Speed {}, Flags {:?}",
-            port_id, data, state, speed, flags
-        );
-
-        if flags.contains(port::PortFlags::CCS) {
             let slot_ty = match self.supported_protocol(port_id) {
                 Some(protocol) => protocol.proto_slot_ty(),
                 None => {
@@ -860,7 +906,7 @@ impl Xhci {
 
             debug!("Got the 8 byte dev descriptor: {:X?}", dev_desc_8_byte);
 
-            let dev_desc = self.get_desc(port_id, slot).await?;
+            let (dev_desc, portstore) = self.get_desc(port_id, slot, port.sync_state()).await?;
             debug!("Got the full device descriptor!");
             self.port_states.get_mut(&port_id).unwrap().dev_desc = Some(dev_desc);
 
@@ -884,11 +930,8 @@ impl Xhci {
                     error!("Failed to spawn driver for port {}: `{}`", port_id, err)
                 }
             }
-        } else {
-            warn!("Attempted to attach a device that didnt have CCS=1");
-        }
 
-        Ok(())
+        Ok(portstore)
     }
 
     pub async fn detach_device(&self, port_id: PortId) -> Result<()> {
@@ -1474,7 +1517,6 @@ struct DriversConfig {
 }
 
 use crate::xhci::device_enumerator::{DeviceEnumerationRequest, DeviceEnumerator};
-use crate::xhci::port::PortFlags;
 use lazy_static::lazy_static;
 
 lazy_static! {
@@ -1485,3 +1527,57 @@ lazy_static! {
         toml::from_slice::<DriversConfig>(TOML).expect("Failed to parse internally embedded config file")
     };
 }
+
+
+use std::arch::asm;
+// Measurements
+use std::fs::{OpenOptions};
+use std::io::Write;
+
+
+#[inline(always)]
+pub fn start() -> u64 { 
+    let rax: u64;
+    unsafe {
+        asm!(
+            "mfence",
+            "lfence",
+            "rdtsc",
+            "shl rdx, 32",
+            "or rax, rdx",
+            out("rax") rax
+        );
+    }
+    rax
+}
+
+#[inline(always)]
+pub fn stop() -> u64 {
+    let rax: u64;
+    unsafe {
+        asm!(
+            "rdtsc",
+            "lfence",
+            "shl rdx, 32",
+            "or rax, rdx",
+            out("rax") rax
+        );
+    }
+
+    rax
+}
+/// Computes the difference between two cycle counts and logs the result to /home/user/cycle_result.csv with funct
+/// If the file does not exist, it will be created.
+pub fn log_cycle_difference_with_name(function_name: &str, counter_start: u64, counter_stop: u64) {
+    let nb_cycles = counter_stop - counter_start;
+    let path = "/home/user/cycle_result.csv";
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    .expect("Unable to open or create cycle_result.csv");
+    writeln!(file, "{},{},{},{}", function_name, counter_start, counter_stop, nb_cycles)
+    .expect("Unable to write to cycle_result.csv");
+    log::info!("{} took {} cycles", function_name, nb_cycles);
+}
+

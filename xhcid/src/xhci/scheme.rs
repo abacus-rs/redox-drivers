@@ -28,6 +28,11 @@ use log::{debug, error, info, trace, warn};
 use redox_scheme::scheme::SchemeSync;
 use smallvec::SmallVec;
 
+ use crate::xhci::port::PortStore;
+use crate::xhci::power_manager::StateEnum;
+use crate::xhci::PortFlags;
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+
 use common::io::Io;
 use redox_scheme::{CallerCtx, OpenResult};
 use syscall::schemev2::NewFdFlags;
@@ -984,7 +989,17 @@ impl Xhci {
         let lec = self.cap.lec();
         let log_max_psa_size = self.cap.max_psa_size();
 
-        let port_speed_id = self.ports.lock().unwrap()[port.root_hub_port_index()].speed();
+        let port_speed_id = self.ports.lock().unwrap()[port.root_hub_port_index()].map(|port| {
+            match port {
+                PortStore::Enabled(port) => {
+                    let speed = port.speed();
+                    (port.into(), speed)
+                }
+                _ => unimplemented!("Port is not enabled"),
+            }
+        }).unwrap();
+
+        
         let speed_id: &ProtocolSpeed = self.lookup_psiv(port, port_speed_id).ok_or_else(|| {
             warn!("no speed_id");
             Error::new(EIO)
@@ -1221,7 +1236,10 @@ impl Xhci {
         };
 
         if !already_configured {
+            // let start = crate::xhci::start();
             self.configure_endpoints_once(port, &req).await?;
+            //let stop = crate::xhci::stop();
+            //crate::xhci::log_cycle_difference_with_name("configure endpoints once", start, stop);
         }
 
         if let Some(interface_num) = req.interface_desc {
@@ -1433,16 +1451,11 @@ impl Xhci {
 
         Ok((event.completion_code(), bytes_transferred, dma_buf))
     }
-    pub async fn get_desc(&self, port_id: PortId, slot: u8) -> Result<DevDesc> {
-        let ports = self.ports.lock().unwrap();
-        let port = ports
-            .get(port_id.root_hub_port_index())
-            .ok_or(Error::new(ENOENT))?;
-        if !port.flags().contains(port::PortFlags::CCS) {
-            return Err(Error::new(ENOENT));
-        }
+    pub async fn get_desc(&self, port_id: PortId, slot: u8, port: PortStore) -> Result<(DevDesc, PortStore)> {
+        //   if let PortStore::Disconnected(_) = &port {
+        // return Err((Error::new(ENOENT), port));} 
 
-        let raw_dd = self.fetch_dev_desc(port_id, slot).await?;
+         let raw_dd = self.fetch_dev_desc(port_id, slot).await?;
         log::debug!("port {} slot {} desc {:X?}", port_id, slot, raw_dd);
 
         // Only fetch language IDs if we need to. Some devices will fail to return this descriptor
@@ -1597,7 +1610,7 @@ impl Xhci {
             });
         }
 
-        Ok(DevDesc {
+        Ok((DevDesc {
             kind: raw_dd.kind,
             usb: raw_dd.usb,
             class: raw_dd.class,
@@ -1611,7 +1624,7 @@ impl Xhci {
             product_str,
             serial_str,
             config_descs,
-        })
+        }, port))
     }
     fn port_desc_json(&self, port_id: PortId) -> Result<Vec<u8>> {
         let dev_desc = &self
@@ -1794,14 +1807,23 @@ impl Xhci {
             let mut contents = Vec::new();
 
             let ports_guard = self.ports.lock().unwrap();
-
-            for (index, _) in ports_guard
-                .iter()
-                .enumerate()
-                .filter(|(_, port)| port.flags().contains(port::PortFlags::CCS))
-            {
-                write!(contents, "port{}\n", index).unwrap();
-            }
+            unimplemented!("opener");
+             // for (index, _) in ports_guard
+             //     .iter()
+             //     .enumerate()
+             //     .filter(|(_, port)| 
+             //     {
+             //         port.map(|port| {
+             //             match port.sync_state() {
+             //                 PortStore::Disabled(port) => (port.into(), true),
+             //                 PortStore::Enabled(port) => (port.into(), true),
+             //                 x => (x, false),
+             //             }
+             //         }).map_or_else(|| false, |res| res)
+             //     })
+             // {
+             //     write!(contents, "port{}\n", index).unwrap();
+             // }
 
             Ok(Handle::TopLevel(contents))
         } else {
@@ -2289,8 +2311,9 @@ impl SchemeSync for &Xhci {
                 Ok(buf.len())
             }
             &mut Handle::AttachDevice(port_num) => {
+                unimplemented!("Attaching devices is not yet implemented");
                 //TODO: accept some arguments in buffer?
-                block_on(self.attach_device(port_num))?;
+                // block_on(self.attach_device(port_num))?;
                 Ok(buf.len())
             }
             &mut Handle::DetachDevice(port_num) => {

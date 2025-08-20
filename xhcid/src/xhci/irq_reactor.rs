@@ -17,6 +17,7 @@ use super::trb::{Trb, TrbCompletionCode, TrbType};
 use super::{PortId, Xhci};
 use crate::xhci::device_enumerator::DeviceEnumerationRequest;
 use crate::xhci::port::PortFlags;
+use crate::xhci::power_manager::StateEnum;
 use common::io::Io as _;
 use event::RawEventQueue;
 
@@ -333,11 +334,13 @@ impl IrqReactor {
                 );
             {
                 let mut ports = self.hci.ports.lock().unwrap();
-                let port = &mut ports[port_id.root_hub_port_index()];
-                port.clear_csc();
+
+                ports[port_id.root_hub_port_index()].map(|port_store| {
+                    (port_store.sync_state(), ())
+                });
             }
         } else {
-            warn!(
+            debug!(
                 "Received a TRB of type {}, which was unexpected",
                 trb.trb_type()
             )
@@ -353,7 +356,7 @@ impl IrqReactor {
             "unaligned ERDP received from primary event ring"
         );
 
-        trace!("Updated ERDP to {:#0x}", dequeue_pointer);
+        debug!("Updated ERDP to {:#0x}", dequeue_pointer);
 
         self.hci.run.lock().unwrap().ints[0]
             .erdp_low
@@ -366,24 +369,24 @@ impl IrqReactor {
         self.states.extend(
             self.irq_receiver
                 .try_iter()
-                .inspect(|req| trace!("Received request: {:X?}", req)),
+                .inspect(|req| debug!("Received request: {:X?}", req)),
         );
     }
     fn acknowledge(&mut self, trb: Trb) {
         //TODO: handle TRBs without an attached state
 
-        trace!("ACK TRB {:X?}", trb);
+        debug!("ACK TRB {:X?}", trb);
 
         let mut index = 0;
         while index < self.states.len() {
-            trace!("ACK STATE {}: {:X?}", index, self.states[index].kind);
+            debug!("ACK STATE {}: {:X?}", index, self.states[index].kind);
 
             match self.states[index].kind {
                 StateKind::CommandCompletion { phys_ptr }
                     if trb.trb_type() == TrbType::CommandCompletion as u8 =>
                 {
                     if trb.completion_trb_pointer() == Some(phys_ptr) {
-                        trace!("Found matching command completion future");
+                        debug!("Found matching command completion future");
                         let state = self.states.remove(index);
 
                         // Before waking, it's crucial that the command TRB that generated this event
@@ -401,7 +404,7 @@ impl IrqReactor {
                                 t
                             }
                             None => {
-                                warn!("The xHC supplied a pointer to a command TRB that was outside the known command ring bounds. Ignoring event TRB {:?}.", trb);
+                                debug!("The xHC supplied a pointer to a command TRB that was outside the known command ring bounds. Ignoring event TRB {:?}.", trb);
                                 continue;
                             }
                         };
@@ -414,7 +417,7 @@ impl IrqReactor {
 
                         return;
                     } else if trb.completion_trb_pointer().is_none() {
-                        warn!("Command TRB somehow resulted in an error that only can be caused by transfer TRBs. Ignoring event TRB: {:?}.", trb);
+                        debug!("Command TRB somehow resulted in an error that only can be caused by transfer TRBs. Ignoring event TRB: {:?}.", trb);
                     }
                 }
 
@@ -486,7 +489,7 @@ impl IrqReactor {
 
             index += 1;
         }
-        warn!(
+        debug!(
             "Lost event TRB type {}, completion code: {}: {:X?}",
             trb.trb_type(),
             trb.completion_code(),
@@ -561,9 +564,9 @@ impl EventDoorbell {
     }
 
     pub fn ring(self) {
-        trace!("Ring doorbell {} with data {}", self.index, self.data);
+        debug!("Ring doorbell {} with data {}", self.index, self.data);
         self.dbs.lock().unwrap()[self.index].write(self.data);
-        trace!("Doorbell was rung.");
+        debug!("Doorbell was rung.");
     }
 }
 
@@ -581,7 +584,7 @@ impl Future for EventTrbFuture {
 
     fn poll(self: Pin<&mut Self>, context: &mut task::Context) -> task::Poll<Self::Output> {
         let this = self.get_mut();
-        trace!("Start poll!");
+        debug!("Start poll!");
         let message = match this {
             &mut Self::Pending {
                 ref state,
@@ -592,7 +595,7 @@ impl Future for EventTrbFuture {
 
                 None => {
                     // Register state with IRQ reactor
-                    trace!("Send state {:X?}", state.state_kind);
+                    debug!("Send state {:X?}", state.state_kind);
                     sender
                         .send(State {
                             message: Arc::clone(&state.message),
@@ -611,7 +614,7 @@ impl Future for EventTrbFuture {
             },
             &mut Self::Finished => panic!("Polling finished EventTrbFuture again."),
         };
-        trace!("finished!");
+        debug!("finished!");
         *this = Self::Finished;
         task::Poll::Ready(message)
     }
@@ -687,7 +690,7 @@ impl Xhci {
         trb: &Trb,
         doorbell: EventDoorbell,
     ) -> impl Future<Output = NextEventTrb> + Send + Sync + 'static {
-        trace!(
+        debug!(
             "Sending command at phys_ptr {:X}",
             command_ring.trb_phys_ptr(self.cap.ac64(), trb)
         );
