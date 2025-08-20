@@ -1576,7 +1576,7 @@ pub fn log_cycle_difference_with_name(function_name: &str, counter_start: u64, c
         .append(true)
         .open(path)
     .expect("Unable to open or create cycle_result.csv");
-    writeln!(file, "{},{},{},{}", function_name, counter_start, counter_stop, nb_cycles)
+    writeln!(file, "{},{}", function_name, nb_cycles)
     .expect("Unable to write to cycle_result.csv");
     log::info!("{} took {} cycles", function_name, nb_cycles);
 }
