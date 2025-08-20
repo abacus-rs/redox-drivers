@@ -195,15 +195,15 @@ fn daemon(daemon: redox_daemon::Daemon) -> ! {
     );
 
 
-    for _ in 0..30 {
-    let start = crate::xhci::start();
-        hci.get_pls(PortId {
-            root_hub_port_num: 1,
-            route_string: 0,
-        });
-        let stop = crate::xhci::stop();
-        crate::xhci::log_cycle_difference_with_name("pls",start, stop);
-    }
+    // for _ in 0..30 {
+    // let start = crate::xhci::start();
+    //     hci.get_pls(PortId {
+    //         root_hub_port_num: 1,
+    //         route_string: 0,
+    //     });
+    //     let stop = crate::xhci::stop();
+    //     crate::xhci::log_cycle_difference_with_name("pls",start, stop);
+    // }
 
     xhci::start_irq_reactor(&hci, irq_file);
     xhci::start_device_enumerator(&hci);
