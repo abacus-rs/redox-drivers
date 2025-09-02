@@ -110,8 +110,14 @@ impl DeviceEnumerator {
                     }
                 }
 
-                //let start = crate::xhci::start();
-                let result = futures::executor::block_on(self.hci.attach_device(port_id));
+                let block = {
+                    let start = crate::xhci::start();
+                    let res = self.hci.attach_device(port_id);
+                    let stop = crate::xhci::stop();
+                    log_cycle_difference_with_name("attach device", start, stop);
+                    res
+                };
+                let result = futures::executor::block_on(block);
                 //let end = crate::xhci::stop();
                 //log_cycle_difference_with_name("attach device", start, end);
                 
